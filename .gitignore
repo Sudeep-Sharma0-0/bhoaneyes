@@ -1,0 +1,8 @@
+build/
+*.db
+*.db-wal
+*.db-shm
+*.key
+devices.conf
+hailort.log
+.cache/

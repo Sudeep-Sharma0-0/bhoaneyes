@@ -1,0 +1,10 @@
+# One line per registered edge:
+#
+#   <device-uuid> <ed25519-public-key-hex>
+#
+# Generate a line on the edge with:
+#
+#   bhoaneyes_keygen --private-key-out keys/edge.key \
+#                    --registry-line-out config/devices.conf
+#
+# The backend never generates or stores private keys.

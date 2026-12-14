@@ -45,22 +45,22 @@ struct AckResult {
  * one sending thread.
  */
 class TelemetryClient {
- public:
+public:
   explicit TelemetryClient(ClientConfig config);
   ~TelemetryClient();
 
-  TelemetryClient(const TelemetryClient&) = delete;
-  TelemetryClient& operator=(const TelemetryClient&) = delete;
+  TelemetryClient(const TelemetryClient &) = delete;
+  TelemetryClient &operator=(const TelemetryClient &) = delete;
 
   /**
    * @brief Authenticates with the backend.
    * @param error Receives the failure reason when the handshake is rejected.
    * @return `true` when a session was established.
    */
-  bool Connect(std::string* error);
+  bool Connect(std::string *error);
 
   /** @brief Session id returned by the last successful handshake. */
-  const std::string& session_id() const { return session_id_; }
+  const std::string &session_id() const { return session_id_; }
 
   /**
    * @brief Signs and sends one batch, then waits for its acknowledgement.
@@ -71,10 +71,15 @@ class TelemetryClient {
    * @return `true` when an acknowledgement was received; inspect
    *         `result.success` for the backend decision.
    */
-  bool Send(skeleton::telemetry::SkeletonBatch* batch, AckResult* result,
-            std::string* error);
+  bool Send(skeleton::telemetry::SkeletonBatch *batch, AckResult *result,
+            std::string *error);
+  using AckCallback = std::function<void(const AckResult &)>;
+  bool OpenStream(AckCallback on_ack, std::string *error);
+  bool WriteBatch(skeleton::telemetry::SkeletonBatch *batch,
+                  std::string *error);
+  bool CloseStream(std::string *error = nullptr);
 
- private:
+private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
   std::string session_id_;

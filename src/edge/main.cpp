@@ -8,6 +8,7 @@
 #include "edge/keypoint_source.h"
 #include "processing/hailo_pose.h"
 #include "telemetry/batch_builder.h"
+#include "telemetry/batch_queue.h"
 #include "telemetry/telemetry_client.h"
 
 #include <atomic>
@@ -18,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -42,6 +44,8 @@ struct Options {
   std::string keypoints_path; ///< Empty selects live camera mode.
   std::string model_path = "models/yolov8.hef";
   size_t batch_frames = 30;
+  size_t batch_stride = 0;
+  size_t queue_capacity = 6;
   int64_t batch_window_ms = 1000;
   uint32_t target_width = 1920;
   uint32_t target_height = 1080;
@@ -193,6 +197,10 @@ bool ParseOptions(int argc, char **argv, Options *options, std::string *error) {
         options->target_width = static_cast<uint32_t>(parsed);
       } else if (arg == "--target-height") {
         options->target_height = static_cast<uint32_t>(parsed);
+      } else if (arg == "--batch-stride") {
+        options->batch_stride = static_cast<size_t>(parsed);
+      } else if (arg == "--queue-capacity") {
+        options->queue_capacity = static_cast<size_t>(parsed);
       } else {
         options->max_batches = static_cast<uint64_t>(parsed);
       }
@@ -278,13 +286,15 @@ bhoaneyes::telemetry::BatchConfig MakeBatchConfig(const Options &options,
   config.letterboxed = true;
   config.max_frames = options.batch_frames;
   config.max_window_ns = options.batch_window_ms * 1'000'000;
+  config.stride_frames = options.batch_stride;
   return config;
 }
 
 struct SendStats {
-  size_t sent = 0;
-  size_t persisted = 0;
-  size_t rejected = 0;
+  std::atomic<size_t> sent{0};
+  std::atomic<size_t> persisted{0};
+  std::atomic<size_t> rejected{0};
+  std::atomic<size_t> dropped{0};
 };
 
 void SendBatch(bhoaneyes::telemetry::TelemetryClient *client,
@@ -398,8 +408,48 @@ int RunCamera(const Options &options,
   size_t frames_detected = 0;
   bool camera_eos = false;
 
+  if (!client->OpenStream(
+          [stats](const telemetry::AckResult &ack) {
+            if (ack.success) {
+              ++stats->persisted;
+              std::cout << "[bhoaneyes] ack id=" << ack.ack.batch_id()
+                        << " success=true\n";
+            } else {
+              ++stats->rejected;
+              std::cout << "[bhoaneyes] ack id=" << ack.ack.batch_id()
+                        << " success=false error=" << ack.error << "\n";
+            }
+          },
+          error)) {
+    std::cerr << "error: " << *error << "\n";
+    return 1;
+  }
+
+  telemetry::BatchQueue<skeleton::telemetry::SkeletonBatch> queue(
+      options.queue_capacity);
+
+  std::thread sender([&]() {
+    skeleton::telemetry::SkeletonBatch batch;
+    std::string send_error;
+    while (queue.Pop(&batch)) {
+      if (!client->WriteBatch(&batch, &send_error)) {
+        std::cerr << "[bhoaneyes] batch " << batch.batch_id()
+                  << " failed: " << send_error << "\n";
+        ++stats->rejected;
+        g_stop.store(true);
+        break;
+      }
+      ++stats->sent;
+      std::cout << "[bhoaneyes] queued->sent seq=" << batch.batch_seq()
+                << " id=" << batch.batch_id()
+                << " frames=" << batch.frames_size() << "\n";
+    }
+  });
+
+  size_t queued_batches = 0;
+
   while (!g_stop.load()) {
-    if (options.max_batches > 0 && stats->sent >= options.max_batches)
+    if (options.max_batches > 0 && queued_batches >= options.max_batches)
       break;
 
     capture::Frame frame;
@@ -442,13 +492,30 @@ int RunCamera(const Options &options,
       }
       continue;
     }
-    SendBatch(client, completed, stats, error);
+    bool dropped_oldest = false;
+    queue.Push(std::move(completed), &dropped_oldest);
+    ++queued_batches;
+    if (dropped_oldest) {
+      ++stats->dropped;
+      std::cerr << "[bhoaneyes] queue full: dropped oldest batch\n";
+    }
   }
 
   camera.Stop();
 
-  if (!FlushBuilder(&builder, client, stats, error)) {
+  skeleton::telemetry::SkeletonBatch tail;
+  if (builder.Flush(&tail, error)) {
+    queue.Push(std::move(tail));
+  } else if (!error->empty()) {
     std::cerr << "error: " << *error << "\n";
+  }
+
+  queue.Close();
+  sender.join();
+
+  std::string close_error;
+  if (!client->CloseStream(&close_error)) {
+    std::cerr << "error: " << close_error << "\n";
     return 1;
   }
 
@@ -508,7 +575,8 @@ int main(int argc, char **argv) {
 
   std::cout << "[bhoaneyes] done sent=" << stats.sent
             << " persisted=" << stats.persisted
-            << " rejected=" << stats.rejected << "\n";
+            << " rejected=" << stats.rejected
+            << " dropped=" << stats.dropped.load() << "\n";
   if (result != 0)
     return result;
   return stats.rejected == 0 ? 0 : 1;

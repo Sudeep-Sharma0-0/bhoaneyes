@@ -8,6 +8,7 @@
 #include "skeleton_telemetry.pb.h"
 
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -42,7 +43,8 @@ struct BatchConfig {
   uint32_t target_width = 1920;
   uint32_t target_height = 1080;
   bool letterboxed = true;
-  size_t max_frames = 30;                ///< Hard frame limit per batch.
+  size_t max_frames = 30; ///< Hard frame limit per batch.
+  size_t stride_frames = 0;
   int64_t max_window_ns = 1'000'000'000; ///< Soft duration limit per batch.
 };
 
@@ -82,12 +84,12 @@ public:
   bool Flush(skeleton::telemetry::SkeletonBatch *completed, std::string *error);
 
 private:
-  bool Finalize(skeleton::telemetry::SkeletonBatch *completed,
+  bool Finalize(skeleton::telemetry::SkeletonBatch *completed, bool slide,
                 std::string *error);
 
   BatchConfig config_;
   std::string session_id_;
-  std::vector<Frame> frames_;
+  std::deque<Frame> frames_;
   uint64_t next_batch_seq_ = 1;
 };
 

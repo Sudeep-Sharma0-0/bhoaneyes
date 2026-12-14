@@ -42,7 +42,7 @@ bool BatchBuilder::AddFrame(const Frame &frame,
   if (!full && !expired)
     return false;
 
-  return Finalize(completed, error);
+  return Finalize(completed, /*slide=*/true, error);
 }
 
 bool BatchBuilder::Flush(skeleton::telemetry::SkeletonBatch *completed,
@@ -53,11 +53,11 @@ bool BatchBuilder::Flush(skeleton::telemetry::SkeletonBatch *completed,
   error->clear();
   if (frames_.empty())
     return false;
-  return Finalize(completed, error);
+  return Finalize(completed, false, error);
 }
 
 bool BatchBuilder::Finalize(skeleton::telemetry::SkeletonBatch *completed,
-                            std::string *error) {
+                            bool slide, std::string *error) {
   if (frames_.empty()) {
     *error = "cannot finalize an empty batch";
     return false;
@@ -95,7 +95,15 @@ bool BatchBuilder::Finalize(skeleton::telemetry::SkeletonBatch *completed,
     }
   }
 
-  frames_.clear();
+  if (slide && config_.stride_frames > 0 &&
+      config_.stride_frames < config_.max_frames) {
+    const size_t pop_count = std::min(config_.stride_frames, frames_.size());
+    for (size_t i = 0; i < pop_count; i++) {
+      frames_.pop_front();
+    }
+  } else {
+    frames_.clear();
+  }
   return true;
 }
 

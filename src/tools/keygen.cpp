@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -17,8 +18,9 @@
 namespace {
 
 struct Options {
-  std::string private_key_out;
-  std::string registry_line_out;
+  std::string private_key_out = "keys/edge.key";
+  std::string public_key_out = "keys/edge.pub";
+  std::string registry_line_out = "config/devices.conf";
 };
 
 void PrintUsage() {
@@ -30,10 +32,10 @@ void PrintUsage() {
             << "Without options the identity is printed to stdout only.\n";
 }
 
-bool ParseOptions(int argc, char** argv, Options* options, std::string* error) {
+bool ParseOptions(int argc, char **argv, Options *options, std::string *error) {
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    auto value = [&](std::string* out) {
+    auto value = [&](std::string *out) {
       if (i + 1 >= argc) {
         *error = "missing value for " + arg;
         return false;
@@ -46,9 +48,14 @@ bool ParseOptions(int argc, char** argv, Options* options, std::string* error) {
       PrintUsage();
       std::exit(0);
     } else if (arg == "--private-key-out") {
-      if (!value(&options->private_key_out)) return false;
+      if (!value(&options->private_key_out))
+        return false;
     } else if (arg == "--registry-line-out") {
-      if (!value(&options->registry_line_out)) return false;
+      if (!value(&options->registry_line_out))
+        return false;
+    } else if (arg == "--public-key-out") {
+      if (!value(&options->public_key_out))
+        return false;
     } else {
       *error = "unknown option: " + arg;
       return false;
@@ -57,9 +64,21 @@ bool ParseOptions(int argc, char** argv, Options* options, std::string* error) {
   return true;
 }
 
-bool WriteFile(const std::string& path, const std::string& content,
-               bool private_file, std::string* error) {
-  std::ofstream file(path);
+bool WriteFile(const std::string &path, const std::string &content,
+               bool private_file, bool append, std::string *error) {
+  std::error_code ec;
+  const std::filesystem::path fs_path(path);
+  if (fs_path.has_parent_path()) {
+    std::filesystem::create_directories(fs_path.parent_path(), ec);
+    if (ec) {
+      *error = "cannot create directory for " + path + ": " + ec.message();
+      return false;
+    }
+  }
+
+  const std::ios::openmode mode = append ? (std::ios::out | std::ios::app)
+                                         : (std::ios::out | std::ios::trunc);
+  std::ofstream file(path, mode);
   if (!file) {
     *error = "cannot write " + path;
     return false;
@@ -77,7 +96,7 @@ bool WriteFile(const std::string& path, const std::string& content,
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
   using namespace bhoaneyes::common;
 
   Options options;
@@ -96,18 +115,29 @@ int main(int argc, char** argv) {
   }
 
   const std::string device_id = GenerateUuidV7();
-  const std::string private_hex = HexEncode(private_key.data(), private_key.size());
-  const std::string public_hex = HexEncode(public_key.data(), public_key.size());
+  const std::string private_hex =
+      HexEncode(private_key.data(), private_key.size());
+  const std::string public_hex =
+      HexEncode(public_key.data(), public_key.size());
   const std::string registry_line = device_id + " " + public_hex + "\n";
 
   if (!options.private_key_out.empty()) {
-    if (!WriteFile(options.private_key_out, private_hex + "\n", true, &error)) {
+    if (!WriteFile(options.private_key_out, private_hex + "\n",
+                   /*private_file=*/true, /*append=*/false, &error)) {
+      std::cerr << "error: " << error << "\n";
+      return 1;
+    }
+  }
+  if (!options.public_key_out.empty()) {
+    if (!WriteFile(options.public_key_out, public_hex + "\n",
+                   /*private_file=*/false, /*append=*/false, &error)) {
       std::cerr << "error: " << error << "\n";
       return 1;
     }
   }
   if (!options.registry_line_out.empty()) {
-    if (!WriteFile(options.registry_line_out, registry_line, false, &error)) {
+    if (!WriteFile(options.registry_line_out, registry_line,
+                   /*private_file=*/false, /*append=*/true, &error)) {
       std::cerr << "error: " << error << "\n";
       return 1;
     }

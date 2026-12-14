@@ -15,6 +15,8 @@
 #include <grpcpp/grpcpp.h>
 
 #include <chrono>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 namespace bhoaneyes::telemetry {
@@ -26,8 +28,7 @@ using skeleton::telemetry::ConnectResponse;
 using skeleton::telemetry::SkeletonBatch;
 using skeleton::telemetry::SkeletonTelemetryService;
 
-template <typename Rpc>
-grpc::Status WithDeadline(int timeout_ms, Rpc rpc) {
+template <typename Rpc> grpc::Status WithDeadline(int timeout_ms, Rpc rpc) {
   grpc::ClientContext context;
   context.set_deadline(std::chrono::system_clock::now() +
                        std::chrono::milliseconds(timeout_ms));
@@ -40,32 +41,41 @@ struct TelemetryClient::Impl {
   ClientConfig config;
   std::shared_ptr<grpc::Channel> channel;
   std::unique_ptr<SkeletonTelemetryService::Stub> stub;
+  std::unique_ptr<grpc::ClientContext> stream_context;
+  std::unique_ptr<grpc::ClientReaderWriter<SkeletonBatch, BatchAck>> stream;
+  std::thread ack_thread;
+  std::mutex write_mutex;
+  std::atomic<bool> stream_broken{false};
 
   explicit Impl(ClientConfig value) : config(std::move(value)) {}
 
-  bool EnsureStub(std::string* error) {
-    if (stub) return true;
+  bool EnsureStub(std::string *error) {
+    if (stub)
+      return true;
     channel = grpc::CreateChannel(config.server_address,
                                   grpc::InsecureChannelCredentials());
     if (!channel) {
-      if (error) *error = "cannot create gRPC channel";
+      if (error)
+        *error = "cannot create gRPC channel";
       return false;
     }
     if (!channel->WaitForConnected(
             std::chrono::system_clock::now() +
             std::chrono::milliseconds(config.connect_timeout_ms))) {
-      if (error) *error = "cannot connect to " + config.server_address;
+      if (error)
+        *error = "cannot connect to " + config.server_address;
       return false;
     }
     stub = SkeletonTelemetryService::NewStub(channel);
     if (!stub) {
-      if (error) *error = "cannot create gRPC stub";
+      if (error)
+        *error = "cannot create gRPC stub";
       return false;
     }
     return true;
   }
 
-  bool SignBatch(SkeletonBatch* batch, std::string* error) {
+  bool SignBatch(SkeletonBatch *batch, std::string *error) {
     const std::string payload = common::BatchSigningBytes(*batch);
     common::Signature signature{};
     if (!common::Ed25519Sign(config.private_key, payload, &signature, error)) {
@@ -79,17 +89,19 @@ struct TelemetryClient::Impl {
 TelemetryClient::TelemetryClient(ClientConfig config)
     : impl_(std::make_unique<Impl>(std::move(config))) {}
 
-TelemetryClient::~TelemetryClient() = default;
+TelemetryClient::~TelemetryClient() { CloseStream(nullptr); }
 
-bool TelemetryClient::Connect(std::string* error) {
-  if (error == nullptr) return false;
+bool TelemetryClient::Connect(std::string *error) {
+  if (error == nullptr)
+    return false;
   session_id_.clear();
 
   if (!common::IsValidUuid(impl_->config.device_id)) {
     *error = "device_id must be a UUID";
     return false;
   }
-  if (!impl_->EnsureStub(error)) return false;
+  if (!impl_->EnsureStub(error))
+    return false;
 
   const int64_t timestamp_ms = common::NowMs();
   const std::string nonce = common::RandomHex(16);
@@ -114,8 +126,7 @@ bool TelemetryClient::Connect(std::string* error) {
 
   ConnectResponse response;
   const grpc::Status status = WithDeadline(
-      impl_->config.rpc_timeout_ms,
-      [&](grpc::ClientContext& context) {
+      impl_->config.rpc_timeout_ms, [&](grpc::ClientContext &context) {
         return impl_->stub->Handshake(&context, request, &response);
       });
   if (!status.ok()) {
@@ -135,15 +146,17 @@ bool TelemetryClient::Connect(std::string* error) {
   return true;
 }
 
-bool TelemetryClient::Send(SkeletonBatch* batch, AckResult* result,
-                           std::string* error) {
-  if (batch == nullptr || result == nullptr || error == nullptr) return false;
+bool TelemetryClient::Send(SkeletonBatch *batch, AckResult *result,
+                           std::string *error) {
+  if (batch == nullptr || result == nullptr || error == nullptr)
+    return false;
   *result = AckResult{};
   if (session_id_.empty()) {
     *error = "send requires a successful handshake";
     return false;
   }
-  if (!impl_->EnsureStub(error)) return false;
+  if (!impl_->EnsureStub(error))
+    return false;
 
   batch->set_session_id(session_id_);
   if (impl_->config.sign_batches && !impl_->SignBatch(batch, error)) {
@@ -187,5 +200,100 @@ bool TelemetryClient::Send(SkeletonBatch* batch, AckResult* result,
   result->error = ack.error();
   return true;
 }
+
+bool TelemetryClient::OpenStream(AckCallback on_ack, std::string *error) {
+  if (error != nullptr)
+    return false;
+  if (session_id_.empty()) {
+    *error = "stream requires a successful handshake";
+    return false;
+  }
+  if (!impl_->EnsureStub(error))
+    return false;
+  CloseStream(nullptr);
+
+  impl_->stream_context.reset();
+  std::make_unique<grpc::ClientContext>();
+  impl_->stream =
+      impl_->stub->StreamKeypointBatches(impl_->stream_context.get());
+
+  if (!impl_->stream) {
+    impl_->stream_context.reset();
+    *error = "cannot open branch stream";
+    return false;
+  }
+
+  impl_->stream_broken.store(false);
+  impl_->ack_thread = std::thread([this, on_ack = std::move(on_ack)]() {
+    BatchAck ack;
+    while (impl_->stream->Read(&ack)) {
+      if (on_ack) {
+        AckResult result;
+        result.ack = ack;
+        result.success = ack.success();
+        result.error = ack.error();
+        on_ack(result);
+      }
+    }
+    impl_->stream_broken.store(true);
+  });
+  return true;
+}
+
+bool TelemetryClient::WriteBatch(skeleton::telemetry::SkeletonBatch *batch,
+                                 std::string *error) {
+  if (batch == nullptr || error == nullptr)
+    return false;
+  if (session_id().empty()) {
+    *error = "write requires a successful handshake";
+    return false;
+  }
+  if (!impl_->stream || impl_->stream_broken.load()) {
+    *error = "batch stream is not open";
+    return false;
+  }
+
+  batch->set_session_id(session_id_);
+  if (impl_->config.sign_batches && !impl_->SignBatch(batch, error)) {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(impl_->write_mutex);
+  if (!impl_->stream || impl_->stream_broken.load()) {
+    *error = "batch stream closed";
+    return false;
+  }
+  if (!impl_->stream->Write(*batch)) {
+    *error = "failed to write batch to the stream";
+    return false;
+  }
+  return true;
+}
+
+bool TelemetryClient::CloseStream(std::string *error) {
+  if (!impl_->stream)
+    return true;
+  {
+    std::lock_guard<std::mutex> lock(impl_->write_mutex);
+    if (!impl_->stream_broken.load()) {
+      impl_->stream->WritesDone();
+    }
+    if (impl_->ack_thread.joinable()) {
+      impl_->ack_thread.join();
+    }
+
+    const grpc::Status status = impl_->stream->Finish();
+    impl_->stream.reset();
+    impl_->stream_context.reset();
+
+    if (!status.ok()) {
+      if (error != nullptr) {
+        *error = "batch stream failed: " + status.error_message();
+      }
+      return false;
+    }
+    return true;
+  }
+};
 
 } // namespace bhoaneyes::telemetry

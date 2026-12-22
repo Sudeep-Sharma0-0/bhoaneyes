@@ -42,9 +42,11 @@ The private key file is created with owner-only permissions. Keep `keys/edge.key
 
 ## Run the receiver (backend)
 
-On the receiver machine, after adding the edge device's public registry line:
+On the receiver machine, clone and build the repository as above. Create the device registry from the example, then add the edge device's public registry line:
 
 ```sh
+cp config/devices.conf.example config/devices.conf
+# Add the generated '<device-uuid> <public-key-hex>' line to config/devices.conf
 mkdir -p data
 ./build/bhoaneyes_backend \
   --listen 0.0.0.0:50051 \

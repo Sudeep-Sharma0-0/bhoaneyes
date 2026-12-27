@@ -85,7 +85,7 @@ public:
 private:
   const std::size_t capacity_;
   mutable std::mutex mutex_;
-  bool closed_;
+  bool closed_ = false;
   std::deque<T> queue_;
   std::size_t dropped_ = 0;
   std::condition_variable cv_;

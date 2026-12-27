@@ -196,7 +196,7 @@ grpc::Status TelemetryService::StreamKeypointBatches(
     } else {
       ack.set_error(error);
       std::cerr << "[backend] batch rejected id=" << batch.batch_id()
-                << " error=" << error << "\n";
+                << "telemetry service error=" << error << "\n";
     }
 
     if (!stream->Write(ack))

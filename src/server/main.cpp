@@ -19,10 +19,11 @@
 
 namespace {
 
-grpc::Server* g_server = nullptr;
+grpc::Server *g_server = nullptr;
 
 void HandleSignal(int) {
-  if (g_server != nullptr) g_server->Shutdown();
+  if (g_server != nullptr)
+    g_server->Shutdown();
 }
 
 struct Options {
@@ -33,18 +34,19 @@ struct Options {
 };
 
 void PrintUsage() {
-  std::cout << "Usage: bhoaneyes_backend [options]\n"
-            << "\n"
-            << "  --listen ADDR           bind address (default 0.0.0.0:50051)\n"
-            << "  --db FILE               SQLite path (default data/batches.db)\n"
-            << "  --devices FILE          registry (default config/devices.conf)\n"
-            << "  --require-signature N   1 or 0 (default 1)\n";
+  std::cout
+      << "Usage: bhoaneyes_backend [options]\n"
+      << "\n"
+      << "  --listen ADDR           bind address (default 0.0.0.0:50051)\n"
+      << "  --db FILE               SQLite path (default data/batches.db)\n"
+      << "  --devices FILE          registry (default config/devices.conf)\n"
+      << "  --require-signature N   1 or 0 (default 1)\n";
 }
 
-bool ParseOptions(int argc, char** argv, Options* options, std::string* error) {
+bool ParseOptions(int argc, char **argv, Options *options, std::string *error) {
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    auto value = [&](std::string* out) {
+    auto value = [&](std::string *out) {
       if (i + 1 >= argc) {
         *error = "missing value for " + arg;
         return false;
@@ -57,14 +59,18 @@ bool ParseOptions(int argc, char** argv, Options* options, std::string* error) {
       PrintUsage();
       std::exit(0);
     } else if (arg == "--listen") {
-      if (!value(&options->listen)) return false;
+      if (!value(&options->listen))
+        return false;
     } else if (arg == "--db") {
-      if (!value(&options->database)) return false;
+      if (!value(&options->database))
+        return false;
     } else if (arg == "--devices") {
-      if (!value(&options->devices)) return false;
+      if (!value(&options->devices))
+        return false;
     } else if (arg == "--require-signature") {
       std::string text;
-      if (!value(&text)) return false;
+      if (!value(&text))
+        return false;
       options->require_signature = text != "0";
     } else {
       *error = "unknown option: " + arg;
@@ -76,26 +82,26 @@ bool ParseOptions(int argc, char** argv, Options* options, std::string* error) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
   using namespace bhoaneyes::server;
 
   Options options;
   std::string error;
   if (!ParseOptions(argc, argv, &options, &error)) {
-    std::cerr << "error: " << error << "\n";
+    std::cerr << "parsing error: " << error << "\n";
     PrintUsage();
     return 2;
   }
 
   SessionManager sessions;
   if (!sessions.LoadRegistry(options.devices, &error)) {
-    std::cerr << "error: " << error << "\n";
+    std::cerr << "registry error: " << error << "\n";
     return 1;
   }
 
   BatchStore store(options.database);
   if (!store.Open(&error)) {
-    std::cerr << "error: " << error << "\n";
+    std::cerr << "storage error: " << error << "\n";
     return 1;
   }
 

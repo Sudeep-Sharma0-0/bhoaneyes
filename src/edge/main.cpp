@@ -6,6 +6,7 @@
 #include "capture/camera.h"
 #include "common/ed25519.h"
 #include "edge/keypoint_source.h"
+#include "processing/frame_saver.hpp"
 #include "processing/hailo_pose.h"
 #include "telemetry/batch_builder.h"
 #include "telemetry/batch_queue.h"
@@ -447,6 +448,7 @@ int RunCamera(const Options &options,
   });
 
   size_t queued_batches = 0;
+  processing::FrameSaver saver;
 
   while (!g_stop.load()) {
     if (options.max_batches > 0 && queued_batches >= options.max_batches)
@@ -486,6 +488,8 @@ int RunCamera(const Options &options,
     }
 
     skeleton::telemetry::SkeletonBatch completed;
+    saver.StageFrame(frame);
+
     if (!builder.AddFrame(telemetry_frame, &completed, error)) {
       if (!error->empty()) {
         std::cerr << "[bhoaneyes] batch error: " << *error << "\n";
@@ -493,6 +497,9 @@ int RunCamera(const Options &options,
       continue;
     }
     bool dropped_oldest = false;
+
+    saver.CommitBatch(completed);
+
     queue.Push(std::move(completed), &dropped_oldest);
     ++queued_batches;
     if (dropped_oldest) {
@@ -505,6 +512,7 @@ int RunCamera(const Options &options,
 
   skeleton::telemetry::SkeletonBatch tail;
   if (builder.Flush(&tail, error)) {
+    saver.CommitBatch(tail);
     queue.Push(std::move(tail));
   } else if (!error->empty()) {
     std::cerr << "non flush error: " << *error << "\n";

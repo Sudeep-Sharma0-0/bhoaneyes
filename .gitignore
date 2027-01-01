@@ -6,3 +6,5 @@ build/
 devices.conf
 hailort.log
 .cache/
+*_venv
+captures*

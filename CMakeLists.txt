@@ -78,7 +78,8 @@ add_library(bhoaneyes_common STATIC
   src/common/ed25519.cpp
   src/common/canonical.cpp
 )
-target_include_directories(bhoaneyes_common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(
+  bhoaneyes_common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(bhoaneyes_common PUBLIC
   bhoaneyes_proto
   OpenSSL::Crypto
@@ -92,7 +93,8 @@ add_library(bhoaneyes_telemetry STATIC
   src/telemetry/batch_builder.cpp
   src/telemetry/telemetry_client.cpp
 )
-target_include_directories(bhoaneyes_telemetry PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(
+  bhoaneyes_telemetry PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(bhoaneyes_telemetry PUBLIC
   bhoaneyes_common
   bhoaneyes_proto
@@ -113,6 +115,7 @@ target_link_libraries(bhoaneyes_capture PUBLIC
 add_library(bhoaneyes_processing STATIC
   src/processing/letterbox.cpp
   src/processing/hailo_pose.cpp
+  src/processing/frame_saver.cpp
 )
 target_include_directories(bhoaneyes_processing PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -147,7 +150,8 @@ add_library(bhoaneyes_server_core STATIC
   src/server/batch_store.cpp
   src/server/telemetry_service.cpp
 )
-target_include_directories(bhoaneyes_server_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(
+  bhoaneyes_server_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(bhoaneyes_server_core PUBLIC
   bhoaneyes_common
   bhoaneyes_proto

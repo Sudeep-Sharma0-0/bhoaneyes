@@ -202,8 +202,9 @@ bool TelemetryClient::Send(SkeletonBatch *batch, AckResult *result,
 }
 
 bool TelemetryClient::OpenStream(AckCallback on_ack, std::string *error) {
-  if (error != nullptr)
+  if (error == nullptr) {
     return false;
+  }
   if (session_id_.empty()) {
     *error = "stream requires a successful handshake";
     return false;
@@ -212,8 +213,7 @@ bool TelemetryClient::OpenStream(AckCallback on_ack, std::string *error) {
     return false;
   CloseStream(nullptr);
 
-  impl_->stream_context.reset();
-  std::make_unique<grpc::ClientContext>();
+  impl_->stream_context = std::make_unique<grpc::ClientContext>();
   impl_->stream =
       impl_->stub->StreamKeypointBatches(impl_->stream_context.get());
 

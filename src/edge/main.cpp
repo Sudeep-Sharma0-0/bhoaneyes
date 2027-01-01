@@ -6,6 +6,7 @@
 #include "capture/camera.h"
 #include "common/ed25519.h"
 #include "edge/keypoint_source.h"
+#include "processing/frame_saver.hpp"
 #include "processing/hailo_pose.h"
 #include "telemetry/batch_builder.h"
 #include "telemetry/batch_queue.h"
@@ -318,7 +319,7 @@ void SendBatch(bhoaneyes::telemetry::TelemetryClient *client,
     ++stats->rejected;
     std::cout << "[bhoaneyes] batch seq=" << batch.batch_seq()
               << " id=" << batch.batch_id()
-              << " success=false error=" << result.error << "\n";
+              << " success=false batch process error=" << result.error << "\n";
   }
 }
 
@@ -346,7 +347,7 @@ int RunReplay(const Options &options,
     skeleton::telemetry::SkeletonBatch completed;
     if (!builder->AddFrame(frame, &completed, error)) {
       if (!error->empty()) {
-        std::cerr << "error: " << *error << "\n";
+        std::cerr << "replay add frame error: " << *error << "\n";
         return 1;
       }
       continue;
@@ -355,7 +356,7 @@ int RunReplay(const Options &options,
   }
 
   if (!FlushBuilder(builder, client, stats, error)) {
-    std::cerr << "error: " << *error << "\n";
+    std::cerr << "flush builder error: " << *error << "\n";
     return 1;
   }
   return 0;
@@ -374,7 +375,7 @@ int RunCamera(const Options &options,
 
   processing::HailoPoseDetector detector;
   if (!detector.Load(pose_config, error)) {
-    std::cerr << "error: " << *error << "\n";
+    std::cerr << "pose detector error: " << *error << "\n";
     return 1;
   }
   std::cout << "[bhoaneyes] loaded Hailo model " << options.model_path
@@ -398,7 +399,7 @@ int RunCamera(const Options &options,
 
   capture::Camera camera;
   if (!camera.Start(camera_config, error)) {
-    std::cerr << "error: " << *error << "\n";
+    std::cerr << "camera error: " << *error << "\n";
     return 1;
   }
   std::cout << "[bhoaneyes] camera started " << options.camera_width << "x"
@@ -417,11 +418,11 @@ int RunCamera(const Options &options,
             } else {
               ++stats->rejected;
               std::cout << "[bhoaneyes] ack id=" << ack.ack.batch_id()
-                        << " success=false error=" << ack.error << "\n";
+                        << " success=false stream error=" << ack.error << "\n";
             }
           },
           error)) {
-    std::cerr << "error: " << *error << "\n";
+    std::cerr << "open stream process error: " << *error << "\n";
     return 1;
   }
 
@@ -447,6 +448,7 @@ int RunCamera(const Options &options,
   });
 
   size_t queued_batches = 0;
+  processing::FrameSaver saver;
 
   while (!g_stop.load()) {
     if (options.max_batches > 0 && queued_batches >= options.max_batches)
@@ -461,7 +463,7 @@ int RunCamera(const Options &options,
       break;
     }
     if (pull == capture::PullResult::kError) {
-      std::cerr << "error: " << *error << "\n";
+      std::cerr << "pull capture error: " << *error << "\n";
       break;
     }
 
@@ -486,6 +488,8 @@ int RunCamera(const Options &options,
     }
 
     skeleton::telemetry::SkeletonBatch completed;
+    saver.StageFrame(frame);
+
     if (!builder.AddFrame(telemetry_frame, &completed, error)) {
       if (!error->empty()) {
         std::cerr << "[bhoaneyes] batch error: " << *error << "\n";
@@ -493,6 +497,9 @@ int RunCamera(const Options &options,
       continue;
     }
     bool dropped_oldest = false;
+
+    saver.CommitBatch(completed);
+
     queue.Push(std::move(completed), &dropped_oldest);
     ++queued_batches;
     if (dropped_oldest) {
@@ -505,9 +512,10 @@ int RunCamera(const Options &options,
 
   skeleton::telemetry::SkeletonBatch tail;
   if (builder.Flush(&tail, error)) {
+    saver.CommitBatch(tail);
     queue.Push(std::move(tail));
   } else if (!error->empty()) {
-    std::cerr << "error: " << *error << "\n";
+    std::cerr << "non flush error: " << *error << "\n";
   }
 
   queue.Close();
@@ -515,7 +523,7 @@ int RunCamera(const Options &options,
 
   std::string close_error;
   if (!client->CloseStream(&close_error)) {
-    std::cerr << "error: " << close_error << "\n";
+    std::cerr << "closing error: " << close_error << "\n";
     return 1;
   }
 
@@ -540,7 +548,7 @@ int main(int argc, char **argv) {
 
   common::Key private_key{};
   if (!ReadPrivateKey(options.private_key_path, &private_key, &error)) {
-    std::cerr << "error: " << error << "\n";
+    std::cerr << "prvate key read error: " << error << "\n";
     return 1;
   }
 
@@ -555,7 +563,7 @@ int main(int argc, char **argv) {
 
   telemetry::TelemetryClient client(client_config);
   if (!client.Connect(&error)) {
-    std::cerr << "error: " << error << "\n";
+    std::cerr << "client connection error: " << error << "\n";
     return 1;
   }
   std::cout << "[bhoaneyes] handshake ok device=" << options.device_id
